@@ -10,22 +10,33 @@ export default function Hero() {
       </div>
 
       {/* Heading */}
-      <h1 className="max-w-4xl text-5xl font-extrabold leading-tight text-white md:text-7xl">
-        Crack Your Dream PM Interview
+      <h1 className="max-w-5xl text-5xl font-extrabold leading-tight text-white md:text-7xl">
+        Ace Your Product Management Interviews with AI
       </h1>
 
       {/* Description */}
       <p className="mt-6 max-w-2xl text-lg text-gray-400">
-        Practice realistic Product Management interviews with AI,
-        receive instant feedback, improve every day, and land your dream PM job.
+        Practice real Product Management interviews, receive AI-powered
+        feedback in seconds, identify your weaknesses, and improve with every
+        mock interview.
       </p>
 
-      {/* Button */}
-      <Link href="/interview">
-        <button className="mt-10 rounded-xl bg-blue-600 px-8 py-4 text-lg font-semibold text-white transition hover:scale-105 hover:bg-blue-700">
-          🚀 Start Free Mock Interview
-        </button>
-      </Link>
+      {/* Buttons */}
+      <div className="mt-10 flex flex-col items-center justify-center gap-4 sm:flex-row">
+
+        <Link href="/interview">
+          <button className="rounded-xl bg-blue-600 px-8 py-4 text-lg font-semibold text-white transition hover:scale-105 hover:bg-blue-700">
+            🚀 Start Free Mock Interview
+          </button>
+        </Link>
+
+        <Link href="/resume">
+          <button className="rounded-xl border border-slate-600 px-8 py-4 text-lg font-semibold text-white transition hover:bg-slate-800">
+            📄 Upload Resume
+          </button>
+        </Link>
+
+      </div>
 
       {/* Trust */}
       <p className="mt-8 text-gray-500">
