@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
 interface Answer {
@@ -28,11 +29,14 @@ const QUESTIONS = [
   "How would you prioritize features for a new product with limited engineering resources?",
 ];
 
+const PENDING_RESULTS_KEY = "preppilot_pending_results";
+
 type Stage = "setup" | "interview" | "submitting" | "results";
 
 export default function MockInterviewPage() {
-  const [stage, setStage] = useState<Stage>("setup");
+  const router = useRouter();
 
+  const [stage, setStage] = useState<Stage>("setup");
   const [currentIndex, setCurrentIndex] = useState(0);
 
   const [answers, setAnswers] = useState<Answer[]>(
@@ -43,18 +47,54 @@ export default function MockInterviewPage() {
   );
 
   const [results, setResults] = useState<Feedback[]>([]);
-
   const [errorMessage, setErrorMessage] = useState("");
+  const [saveMessage, setSaveMessage] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
 
   const currentAnswer = answers[currentIndex]?.answer || "";
-
   const isLastQuestion = currentIndex === QUESTIONS.length - 1;
 
   const progress =
     ((currentIndex + 1) / QUESTIONS.length) * 100;
 
+  useEffect(() => {
+    async function checkPendingResults() {
+      const pending = localStorage.getItem(PENDING_RESULTS_KEY);
+
+      if (!pending) return;
+
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!user) return;
+
+      try {
+        const parsedResults: Feedback[] = JSON.parse(pending);
+
+        if (!Array.isArray(parsedResults) || parsedResults.length === 0) {
+          localStorage.removeItem(PENDING_RESULTS_KEY);
+          return;
+        }
+
+        await saveResultsToSupabase(parsedResults, user.id);
+
+        localStorage.removeItem(PENDING_RESULTS_KEY);
+
+        setResults(parsedResults);
+        setStage("results");
+        setSaveMessage("Your previous interview has been saved successfully.");
+      } catch (error) {
+        console.error("Pending save error:", error);
+      }
+    }
+
+    checkPendingResults();
+  }, []);
+
   function startInterview() {
     setErrorMessage("");
+    setSaveMessage("");
     setStage("interview");
   }
 
@@ -98,41 +138,30 @@ export default function MockInterviewPage() {
   async function finishInterview() {
     setStage("submitting");
     setErrorMessage("");
+    setSaveMessage("");
 
     try {
-      // -----------------------------------------
-      // 1. CHECK LOGIN
-      // -----------------------------------------
-
-      const {
-        data: { user },
-        error: userError,
-      } = await supabase.auth.getUser();
-
-      if (userError) {
-        throw new Error(userError.message);
-      }
-
-      if (!user) {
-        throw new Error(
-          "You are not logged in. Please login again."
-        );
-      }
-
-      // -----------------------------------------
-      // 2. EVALUATE + SAVE EACH ANSWER
-      // -----------------------------------------
-
-      const savedResults: Feedback[] = [];
+      /*
+       * STEP 1
+       * Make sure every question has an answer.
+       */
 
       for (const item of answers) {
         if (!item.answer.trim()) {
           throw new Error(
-            `Missing answer for question: ${item.question}`
+            `Please answer every question before finishing the interview.`
           );
         }
+      }
 
-        // Ask AI for evaluation
+      /*
+       * STEP 2
+       * Ask AI to evaluate every answer.
+       */
+
+      const evaluatedResults: Feedback[] = [];
+
+      for (const item of answers) {
         const response = await fetch("/api/evaluate", {
           method: "POST",
           headers: {
@@ -170,43 +199,75 @@ export default function MockInterviewPage() {
             : [],
         };
 
-        // -----------------------------------------
-        // 3. SAVE DIRECTLY TO `interviews`
-        // -----------------------------------------
-
-        const { error: insertError } = await supabase
-          .from("interviews")
-          .insert({
-            user_id: user.id,
-            question: feedback.question,
-            answer: feedback.answer,
-            score: feedback.score,
-            communication: feedback.communication,
-            product_thinking: feedback.product_thinking,
-            prioritization: feedback.prioritization,
-            metrics: feedback.metrics,
-          });
-
-        if (insertError) {
-          console.error(
-            "SUPABASE INSERT ERROR:",
-            insertError
-          );
-
-          throw new Error(
-            `Could not save interview: ${insertError.message}`
-          );
-        }
-
-        // Add to local results
-        savedResults.push(feedback);
+        evaluatedResults.push(feedback);
       }
 
-      // -----------------------------------------
-      // 4. SHOW RESULTS
-      // -----------------------------------------
+      /*
+       * STEP 3
+       * Show the results immediately.
+       */
 
-      setResults(savedResults);
+      setResults(evaluatedResults);
+
+      /*
+       * STEP 4
+       * Check if user is logged in.
+       */
+
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      /*
+       * LOGGED IN
+       * Save directly to Supabase.
+       */
+
+      if (user) {
+        try {
+          await saveResultsToSupabase(
+            evaluatedResults,
+            user.id
+          );
+
+          setSaveMessage(
+            "Interview completed and saved to your history."
+          );
+        } catch (saveError) {
+          console.error("Save error:", saveError);
+
+          /*
+           * If saving fails, don't destroy the results.
+           * Store them temporarily.
+           */
+
+          localStorage.setItem(
+            PENDING_RESULTS_KEY,
+            JSON.stringify(evaluatedResults)
+          );
+
+          setSaveMessage(
+            "Interview completed. We couldn't save it right now, so your results are stored temporarily."
+          );
+        }
+      }
+
+      /*
+       * NOT LOGGED IN
+       * Save results temporarily.
+       */
+
+      else {
+        localStorage.setItem(
+          PENDING_RESULTS_KEY,
+          JSON.stringify(evaluatedResults)
+        );
+
+        setSaveMessage(
+          "Interview completed. Login or sign up to save this interview to your history."
+        );
+      }
+
       setStage("results");
     } catch (error) {
       console.error("INTERVIEW ERROR:", error);
@@ -218,6 +279,36 @@ export default function MockInterviewPage() {
 
       setErrorMessage(message);
       setStage("interview");
+    }
+  }
+
+  async function saveResultsToSupabase(
+    feedbackResults: Feedback[],
+    userId: string
+  ) {
+    setIsSaving(true);
+
+    try {
+      const rows = feedbackResults.map((result) => ({
+        user_id: userId,
+        question: result.question,
+        answer: result.answer,
+        score: result.score,
+        communication: result.communication,
+        product_thinking: result.product_thinking,
+        prioritization: result.prioritization,
+        metrics: result.metrics,
+      }));
+
+      const { error } = await supabase
+        .from("interviews")
+        .insert(rows);
+
+      if (error) {
+        throw new Error(error.message);
+      }
+    } finally {
+      setIsSaving(false);
     }
   }
 
@@ -235,6 +326,7 @@ export default function MockInterviewPage() {
     <div className="min-h-screen bg-slate-950 text-slate-100">
 
       {/* HEADER */}
+
       <header className="border-b border-slate-800">
         <div className="mx-auto flex max-w-4xl items-center justify-between px-6 py-5">
 
@@ -258,11 +350,10 @@ export default function MockInterviewPage() {
       </header>
 
       {/* MAIN */}
+
       <main className="mx-auto max-w-4xl px-6 py-10">
 
-        {/* -------------------------------- */}
         {/* SETUP */}
-        {/* -------------------------------- */}
 
         {stage === "setup" && (
           <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8">
@@ -326,20 +417,15 @@ export default function MockInterviewPage() {
           </div>
         )}
 
-        {/* -------------------------------- */}
         {/* INTERVIEW */}
-        {/* -------------------------------- */}
 
         {stage === "interview" && (
           <div>
 
-            {/* PROGRESS */}
             <div className="mb-8">
 
               <div className="mb-2 flex justify-between text-xs text-slate-500">
-                <span>
-                  Progress
-                </span>
+                <span>Progress</span>
 
                 <span>
                   {Math.round(progress)}%
@@ -359,7 +445,6 @@ export default function MockInterviewPage() {
 
             </div>
 
-            {/* QUESTION CARD */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8">
 
               <p className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
@@ -392,7 +477,6 @@ export default function MockInterviewPage() {
 
               </div>
 
-              {/* ERROR */}
               {errorMessage && (
                 <div className="mt-5 rounded-xl border border-red-500/30 bg-red-500/10 p-4">
 
@@ -403,7 +487,6 @@ export default function MockInterviewPage() {
                 </div>
               )}
 
-              {/* BUTTONS */}
               <div className="mt-8 flex justify-between gap-4">
 
                 <button
@@ -430,9 +513,7 @@ export default function MockInterviewPage() {
           </div>
         )}
 
-        {/* -------------------------------- */}
         {/* SUBMITTING */}
-        {/* -------------------------------- */}
 
         {stage === "submitting" && (
           <div className="rounded-2xl border border-slate-800 bg-slate-900 p-12 text-center">
@@ -444,8 +525,7 @@ export default function MockInterviewPage() {
             </h2>
 
             <p className="mt-3 text-sm text-slate-400">
-              AI is evaluating your answers and saving
-              your results.
+              AI is evaluating your answers.
             </p>
 
             <p className="mt-2 text-xs text-slate-600">
@@ -455,14 +535,11 @@ export default function MockInterviewPage() {
           </div>
         )}
 
-        {/* -------------------------------- */}
         {/* RESULTS */}
-        {/* -------------------------------- */}
 
         {stage === "results" && (
           <div>
 
-            {/* SUMMARY */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center">
 
               <div className="text-5xl">
@@ -474,8 +551,16 @@ export default function MockInterviewPage() {
               </h2>
 
               <p className="mt-3 text-slate-400">
-                Your interview has been saved successfully.
+                Your AI feedback is ready.
               </p>
+
+              {saveMessage && (
+                <div className="mx-auto mt-5 max-w-xl rounded-xl border border-indigo-500/20 bg-indigo-500/10 p-4">
+                  <p className="text-sm text-indigo-300">
+                    {saveMessage}
+                  </p>
+                </div>
+              )}
 
               <div className="mt-8 grid grid-cols-2 gap-4">
 
@@ -505,9 +590,35 @@ export default function MockInterviewPage() {
 
               </div>
 
+              {/* LOGIN CTA FOR GUESTS */}
+
+              {!saveMessage.includes("saved") && (
+                <div className="mt-6">
+
+                  <button
+                    onClick={() => router.push("/login")}
+                    className="rounded-xl bg-indigo-600 px-6 py-3 font-semibold text-white transition hover:bg-indigo-500"
+                  >
+                    Login to Save Results 🔐
+                  </button>
+
+                  <p className="mt-2 text-xs text-slate-500">
+                    Your results are temporarily stored on this device.
+                  </p>
+
+                </div>
+              )}
+
+              {isSaving && (
+                <p className="mt-4 text-xs text-slate-500">
+                  Saving your results...
+                </p>
+              )}
+
             </div>
 
             {/* INDIVIDUAL RESULTS */}
+
             <div className="mt-8 space-y-5">
 
               {results.map((result, index) => (
@@ -519,6 +630,7 @@ export default function MockInterviewPage() {
                   <div className="flex items-start justify-between gap-4">
 
                     <div>
+
                       <p className="text-xs font-semibold uppercase tracking-wide text-indigo-400">
                         Question {index + 1}
                       </p>
@@ -526,6 +638,7 @@ export default function MockInterviewPage() {
                       <h3 className="mt-2 font-semibold leading-6 text-white">
                         {result.question}
                       </h3>
+
                     </div>
 
                     <span className="shrink-0 rounded-full bg-indigo-500/10 px-4 py-2 text-sm font-bold text-indigo-400">
@@ -534,7 +647,6 @@ export default function MockInterviewPage() {
 
                   </div>
 
-                  {/* SKILLS */}
                   <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
 
                     <ScoreCard
@@ -559,7 +671,6 @@ export default function MockInterviewPage() {
 
                   </div>
 
-                  {/* STRENGTHS */}
                   {result.strengths.length > 0 && (
                     <div className="mt-6">
 
@@ -585,7 +696,6 @@ export default function MockInterviewPage() {
                     </div>
                   )}
 
-                  {/* IMPROVEMENTS */}
                   {result.improvements.length > 0 && (
                     <div className="mt-5">
 
@@ -624,10 +734,6 @@ export default function MockInterviewPage() {
     </div>
   );
 }
-
-/* -------------------------------- */
-/* SCORE CARD */
-/* -------------------------------- */
 
 function ScoreCard({
   title,
