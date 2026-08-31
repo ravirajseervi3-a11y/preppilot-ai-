@@ -4,12 +4,17 @@ export async function POST(req: Request) {
 
     if (!question || !answer) {
       return Response.json(
-        { error: "Missing question or answer" },
-        { status: 400 }
+        {
+          error: "Missing question or answer"
+        },
+        {
+          status: 400
+        }
       );
     }
 
-    const prompt = `You are an expert Product Management interview coach.
+    const prompt = `
+You are an expert Product Management interview coach.
 
 Evaluate this interview answer.
 
@@ -19,7 +24,7 @@ ${question}
 Answer:
 ${answer}
 
-Return ONLY valid JSON.
+Return ONLY a valid JSON object.
 
 Use exactly this format:
 
@@ -29,42 +34,62 @@ Use exactly this format:
   "product_thinking": 90,
   "prioritization": 85,
   "metrics": 75,
-  "strengths": ["strength 1", "strength 2"],
-  "improvements": ["improvement 1", "improvement 2"]
+  "strengths": [
+    "strength 1",
+    "strength 2"
+  ],
+  "improvements": [
+    "improvement 1",
+    "improvement 2"
+  ]
 }
 
-All scores must be numbers between 0 and 100.
-Do not use markdown.
-Do not use code fences.
-Do not add any text outside the JSON.`;
+Rules:
+- All scores must be numbers between 0 and 100.
+- strengths must contain exactly 2 strings.
+- improvements must contain exactly 2 strings.
+- Do not use markdown.
+- Do not use code fences.
+- Do not add any text outside the JSON.
+`;
 
-    const apiKey = process.env.OPENROUTER_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY;
 
     if (!apiKey) {
+      console.error("GEMINI_API_KEY is missing");
+
       return Response.json(
-        { error: "OPENROUTER_API_KEY is missing" },
-        { status: 500 }
+        {
+          error: "GEMINI_API_KEY is not configured"
+        },
+        {
+          status: 500
+        }
       );
     }
 
     const response = await fetch(
-      "https://openrouter.ai/api/v1/chat/completions",
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": `Bearer ${apiKey}`,
-          "HTTP-Referer": "https://your-app.vercel.app",
-          "X-Title": "AI Interview Coach"
+          "x-goog-api-key": apiKey
         },
         body: JSON.stringify({
-          model: "openai/gpt-oss-20b:free",
-          messages: [
+          contents: [
             {
-              role: "user",
-              content: prompt
+              parts: [
+                {
+                  text: prompt
+                }
+              ]
             }
-          ]
+          ],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: "application/json"
+          }
         })
       }
     );
@@ -72,27 +97,41 @@ Do not add any text outside the JSON.`;
     if (!response.ok) {
       const errorText = await response.text();
 
-      console.error("OpenRouter error:", errorText);
+      console.error(
+        "Gemini API error:",
+        response.status,
+        errorText
+      );
 
       return Response.json(
         {
-          error: "OpenRouter request failed",
+          error: "Gemini request failed",
           details: errorText
         },
-        { status: response.status }
+        {
+          status: response.status
+        }
       );
     }
 
     const data = await response.json();
 
-    const rawText = data?.choices?.[0]?.message?.content;
+    const rawText =
+      data?.candidates?.[0]?.content?.parts?.[0]?.text;
 
     if (!rawText) {
-      console.error("No AI response:", JSON.stringify(data));
+      console.error(
+        "Gemini returned no content:",
+        JSON.stringify(data)
+      );
 
       return Response.json(
-        { error: "AI returned no content" },
-        { status: 502 }
+        {
+          error: "AI returned no content"
+        },
+        {
+          status: 502
+        }
       );
     }
 
@@ -103,28 +142,41 @@ Do not add any text outside the JSON.`;
 
     try {
       const parsed = JSON.parse(cleaned);
+
       return Response.json(parsed);
-    } catch (error) {
-      console.error("Invalid JSON from AI:", rawText);
+    } catch (parseError) {
+      console.error(
+        "Failed to parse Gemini JSON:",
+        rawText
+      );
 
       return Response.json(
         {
           error: "AI response was not valid JSON",
           raw: rawText
         },
-        { status: 502 }
+        {
+          status: 502
+        }
       );
     }
-
   } catch (error) {
-    console.error("Evaluate route error:", error);
+    console.error(
+      "Evaluate route error:",
+      error
+    );
 
     return Response.json(
       {
         error: "Internal server error",
-        details: error instanceof Error ? error.message : "Unknown error"
+        details:
+          error instanceof Error
+            ? error.message
+            : "Unknown error"
       },
-      { status: 500 }
+      {
+        status: 500
+      }
     );
   }
 }
